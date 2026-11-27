@@ -1,0 +1,188 @@
+# The 00-webapp gates on GitHub Actions: the same six checks the GitLab templates under
+# 00-webapp/ci-templates/ run, with the same job names, the same pinned versions and the
+# same job bodies -- a `make` target and nothing else. Discovery, flags and accepted
+# findings live in 00-webapp/Makefile, so a gate cannot mean one thing here and another
+# thing locally or on GitLab.
+#
+# This file sits at the repository root because GitHub reads workflows from
+# .github/workflows/ and nowhere else; it is the one piece of a scenario that cannot
+# live inside the scenario's directory. The `paths:` filters below are what keep it
+# scoped to 00-webapp, so a second scenario gets its own file rather than more jobs here.
+#
+# No job gets AWS credentials. Nothing here contacts AWS, a state backend or a state
+# bucket: `validate` and `test` init with -backend=false, and the rest only read files.
+
+name: 00-webapp
+
+on:
+  pull_request:
+    paths:
+      - '00-webapp/**'
+      - '.github/workflows/00-webapp.yml'
+  push:
+    branches: [main]
+    paths:
+      - '00-webapp/**'
+      - '.github/workflows/00-webapp.yml'
+
+# Read-only. Nothing in this pipeline writes to the repository, comments on a pull
+# request or publishes anything, and a token that cannot do those things is one nobody
+# has to reason about when a job runs code from a fork.
+permissions:
+  contents: read
+
+# A new push to a branch makes the run in flight pointless; on main every push is kept,
+# because a green main is a claim about each commit.
+concurrency:
+  group: 00-webapp-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The same pins as 00-webapp/ci-templates/terraform/base.gitlab-ci.yml. Bump both.
+  TERRAFORM_VERSION: "1.16.5"
+  TFLINT_VERSION: "v0.63.1"
+  CHECKOV_VERSION: "3.2.510"
+  # And the one from common/base.gitlab-ci.yml.
+  GITLEAKS_IMAGE: "zricethezav/gitleaks:v8.30.1"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: 00-webapp
+
+# Third-party actions are pinned to a major tag here, which is a mutable reference. A
+# repository that enforces supply-chain pinning replaces each `@vN` below with the
+# commit SHA it resolves to, keeping the tag in a trailing comment.
+jobs:
+  terraform_fmt:
+    name: terraform_fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          # The wrapper re-exports terraform's output as step outputs and swallows its
+          # exit status in the process; a gate needs the status.
+          terraform_wrapper: false
+      - run: make fmt-check
+
+  terraform_validate:
+    name: terraform_validate
+    runs-on: ubuntu-latest
+    env:
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.cache/terraform-plugins
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      # Keyed on the Terraform version: two versions resolve providers independently.
+      #
+      # Deliberately absent: TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE. It makes
+      # the cache usable without a committed .terraform.lock.hcl and is safe only in a
+      # directory that is never applied. A scenario that applies commits its lock files,
+      # and with those committed the cache is fast without it.
+      - uses: actions/cache@v4
+        with:
+          path: .cache/terraform-plugins
+          key: tf-plugins-${{ env.TERRAFORM_VERSION }}
+      # terraform refuses to use a plugin cache directory that does not exist yet.
+      - run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+      - run: make validate
+
+  tflint:
+    name: tflint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # From the release archive rather than a setup action: one fewer third party in
+      # the chain, and the version pinned above is the whole configuration.
+      - name: Install tflint ${{ env.TFLINT_VERSION }}
+        working-directory: .
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/tflint.zip" \
+            "https://github.com/terraform-linters/tflint/releases/download/${TFLINT_VERSION}/tflint_linux_amd64.zip"
+          unzip -q "$RUNNER_TEMP/tflint.zip" -d "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: tflint --version
+      - run: make lint
+
+  checkov:
+    name: checkov
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install checkov ${{ env.CHECKOV_VERSION }}
+        working-directory: .
+        run: pip install --disable-pip-version-check "checkov==${CHECKOV_VERSION}"
+      # Accepted findings are annotated in the Terraform with `checkov:skip=` and a
+      # reason -- see aws-infrastructure/state.tf. Add a skip with its justification
+      # rather than passing flags here; `make scan` is the whole job body for that.
+      - run: make scan
+
+  tf_unit_test:
+    name: tf_unit_test
+    runs-on: ubuntu-latest
+    env:
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.cache/terraform-plugins
+    steps:
+      - uses: actions/checkout@v4
+      # One Terraform version, deliberately, even if terraform_validate ever runs a
+      # matrix: mock_provider's behaviour has moved between releases, and a test failure
+      # should be a statement about the configuration rather than about Terraform.
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - uses: actions/cache@v4
+        with:
+          path: .cache/terraform-plugins
+          key: tf-plugins-${{ env.TERRAFORM_VERSION }}
+      - run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+      # A tree with no *.tftest.hcl files passes here without running anything. `make
+      # dirs` is how to see whether that is what happened.
+      - run: make test
+
+  secrets:
+    name: secrets
+    runs-on: ubuntu-latest
+    # Not a make target, and the only job that leaves 00-webapp/: this one is about the
+    # repository rather than about the Terraform in it, which is the same split the
+    # GitLab tree draws between its `repo_lint` stage and the Terraform gates.
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The history the commit scan below reads. actions/checkout clones one commit
+          # by default, which would silently make that scan a no-op.
+          fetch-depth: 0
+      # The pinned image rather than a gitleaks action: the same pin the GitLab tree
+      # uses, and gitleaks-action requires a licence key for organisation accounts.
+      #
+      # safe.directory: the container runs as root over a working tree owned by the
+      # runner user, and git refuses to read a repository it considers another user's.
+      - name: gitleaks -- working tree
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            "$GITLEAKS_IMAGE" dir --no-banner --redact --exit-code 1 00-webapp
+      # The working-tree scan above cannot see a secret that was committed and then
+      # removed. On a pull request the commits the branch adds are scanned too, which is
+      # where that shows up.
+      - name: gitleaks -- commits this branch adds
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            "$GITLEAKS_IMAGE" git --no-banner --redact --exit-code 1 \
+            --log-opts "--no-merges ${BASE_SHA}..${HEAD_SHA} -- 00-webapp"

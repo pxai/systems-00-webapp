@@ -1,4 +1,17 @@
 resource "aws_s3_bucket" "tf_state" {
+  # Four checkov findings accepted here rather than fixed, because each fix is a second
+  # bucket or a second region that this bootstrap would then have to exempt from the
+  # same rule. Versioning plus a 90-day noncurrent retention is the durability story.
+  #
+  # checkov:skip=CKV_AWS_145: SSE-S3 by design. A CMK adds a key policy that every
+  #   principal reading state must also be granted, for a bucket whose only contents
+  #   are this account's own state files.
+  # checkov:skip=CKV_AWS_18: server access logging needs a target bucket, which this
+  #   configuration would have to create and then exempt from this same check. S3 data
+  #   events in CloudTrail are the account-level answer.
+  # checkov:skip=CKV_AWS_144: cross-region replication needs a destination bucket, a
+  #   second region and a replication role before any environment has a backend.
+  # checkov:skip=CKV2_AWS_62: nothing consumes events from the state bucket.
   bucket = var.state_bucket_name
 
   lifecycle {

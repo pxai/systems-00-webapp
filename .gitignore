@@ -1,0 +1,7 @@
+# Scratch from `make validate` and `make test`, which init to parse configuration. A
+# .terraform.lock.hcl is deliberately NOT ignored: a directory that is applied commits
+# its lock file.
+.terraform/
+
+# The provider cache the gates share, written inside the workspace so CI can keep it.
+.cache/

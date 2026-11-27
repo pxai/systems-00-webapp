@@ -31,7 +31,9 @@ frontend, ECR, ECS, ElastiCache, and RDS MySQL with a replica.
 ├── aws-infrastructure/    bootstrap: the Terraform state bucket
 ├── terraform-modules/     reusable components (empty)
 ├── aws-environments/      root configurations per environment (empty)
-└── ci-templates/          GitLab CI templates for the Terraform gates
+├── ci-templates/          GitLab CI templates for the Terraform gates
+├── Makefile               the gates themselves: one target per job body
+└── .tflint.hcl            tflint config; `make lint` passes it absolutely
 ```
 
 The split is the point: `terraform-modules` holds components that are never applied
@@ -53,6 +55,25 @@ expiring after 90 days.
 native locking (`use_lockfile = true`) in their backend blocks.
 
 Defaults: region `eu-west-1`, project `webapp`, AWS provider `~> 6.0`.
+
+### The gates
+
+`Makefile` is where a gate is actually defined — `fmt-check`, `validate`, `lint`,
+`scan`, `test` and `dirs`. Both pipelines call nothing but those names, so a check
+cannot mean one thing locally and another in CI, and `make dirs` is how to see what the
+discovery resolved to when a gate passes suspiciously fast.
+
+Two pipelines run them:
+
+- `ci-templates/` — the vendored GitLab templates, described below.
+- `/.github/workflows/00-webapp.yml` — GitHub Actions, same job names, same pins,
+  path-filtered to `00-webapp/**`. It sits at the repository root because GitHub reads
+  workflows from `.github/workflows/` and nowhere else; it is the one piece of a
+  scenario that cannot live in the scenario's directory, and a second scenario gets its
+  own file rather than more jobs in this one.
+
+`secrets` (gitleaks) is the exception to the Makefile rule, in both pipelines: it is
+about the repository rather than about the Terraform in it.
 
 ### ci-templates
 

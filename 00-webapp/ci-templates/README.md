@@ -49,10 +49,16 @@ single-version job wins silently.
 
 | What | For |
 | ---- | --- |
-| `Makefile` with `fmt-check`, `validate`, `lint`, `scan`, `test`, `dirs` | every static-check and unit-test job; the jobs call nothing else |
 | `Makefile` with `go-build`, `go-test` | `local_integration_test` |
-| `.tflint.hcl` at the repository root | `tflint`; `make lint` must pass it as an absolute path |
 | an examples tree and a Go suite under `test/` with `go.sum` | `local_integration_test` |
+
+`../Makefile` supplies `fmt-check`, `validate`, `lint`, `scan`, `test` and `dirs`, and
+`../.tflint.hcl` is the config `make lint` passes absolutely. The static-check and
+unit-test jobs therefore run as they stand; only `local_integration_test` does not.
+
+The same targets back the GitHub Actions workflow at
+`/.github/workflows/00-webapp.yml`, which mirrors these jobs one for one. Two pipelines,
+one definition of each gate — change a flag in the Makefile and both move.
 
 Directory discovery belongs in the Makefile because it is what differs between
 repositories — match `*.tf`, not `*/`, and accumulate failures instead of aborting on
