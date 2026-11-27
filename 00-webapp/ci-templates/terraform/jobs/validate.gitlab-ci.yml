@@ -1,0 +1,10 @@
+include:
+  - local: /00-webapp/ci-templates/terraform/base.gitlab-ci.yml
+
+terraform_validate:
+  extends:
+    - .terraform
+    - .tf_plugin_cache
+  stage: tf_lint
+  script:
+    - make validate

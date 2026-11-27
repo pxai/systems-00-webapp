@@ -1,0 +1,8 @@
+# Examples applied end to end against an emulator in the job. No AWS account involved.
+#
+# The peer this leaves room for is remote-integration-tests, against real staging
+# infrastructure. Do not grow this one into that: the credentials, the stage and the
+# blast radius are all different.
+
+include:
+  - local: /template/ci-templates/terraform/jobs/local-integration-test.gitlab-ci.yml

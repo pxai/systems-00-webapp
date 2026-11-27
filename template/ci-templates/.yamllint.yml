@@ -1,0 +1,30 @@
+# Rules for the template tree. Tuned for GitLab CI YAML, not for general YAML: the
+# things that actually bite here are duplicate keys, tabs and surprising truthiness,
+# not cosmetics.
+extends: default
+
+rules:
+  # A duplicate key silently wins over the earlier one. In a job definition that means
+  # a `script` or a `rules` block that looks present and does nothing. The single most
+  # valuable rule in this file.
+  key-duplicates: enable
+
+  # GitLab treats an unquoted `yes`/`on`/`true` as a boolean, and a variable value must
+  # be a string. Forcing quotes keeps a value such as `AWS_EMULATOR_PORT: "9297"` or
+  # any `"true"` from becoming a scalar the runner then renders inconsistently.
+  truthy:
+    allowed-values: ["true", "false"]
+    check-keys: false
+
+  # Off, deliberately. The two longest lines in the tree are a package-install
+  # one-liner and a release URL, neither of which wraps without becoming harder to
+  # read, and the comments that carry the reasoning are the point of these files. A
+  # rule that always warns is a rule people learn to scroll past.
+  line-length: disable
+
+  # `include:` lists and `extends:` lists read better indented under their key.
+  indentation:
+    spaces: 2
+    indent-sequences: consistent
+
+  document-start: disable

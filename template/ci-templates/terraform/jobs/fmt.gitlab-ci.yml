@@ -1,0 +1,8 @@
+include:
+  - local: /template/ci-templates/terraform/base.gitlab-ci.yml
+
+terraform_fmt:
+  extends: .terraform
+  stage: tf_lint
+  script:
+    - make fmt-check

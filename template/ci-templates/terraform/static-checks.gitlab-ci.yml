@@ -1,0 +1,11 @@
+# Everything that parses or inspects configuration without running it. No credentials,
+# no network beyond pulling images, nothing applied.
+#
+# Include jobs/validate-matrix.gitlab-ci.yml after this one to validate against both
+# ends of a `required_version` range instead of a single version.
+
+include:
+  - local: /template/ci-templates/terraform/jobs/fmt.gitlab-ci.yml
+  - local: /template/ci-templates/terraform/jobs/validate.gitlab-ci.yml
+  - local: /template/ci-templates/terraform/jobs/tflint.gitlab-ci.yml
+  - local: /template/ci-templates/terraform/jobs/checkov.gitlab-ci.yml

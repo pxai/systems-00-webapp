@@ -1,0 +1,162 @@
+# Integration tests with no AWS account involved: the examples applied end to end
+# against an emulator started inside the job.
+#
+# "local" is the whole point of the name. The sibling this leaves room for is
+# remote-integration-tests, against real staging infrastructure - different
+# credentials, different stage, different risk. The two are peers, not variants.
+#
+# What this tier buys is behaviour `terraform test` cannot reach at all: a policy the
+# API actually accepts, a message actually delivered, an attribute the API returns
+# differently from what was written. It does NOT prove a resource policy is enforced -
+# the emulator does not evaluate resource policies, and with signature checking off
+# every call is allowed without a policy lookup.
+#
+# Needs, all in the consuming repository: an examples tree, a Go suite under test/ with
+# go.sum, an emulator readiness probe taking the endpoint as $1, and the go-build and
+# go-test targets. The probe stays local because how a repository decides the emulator
+# is ready is its own business; EMULATOR_WAIT_SCRIPT says where that repository keeps
+# it, and defaults to ./scripts/wait-for-emulator.sh.
+#
+# ── Why the emulator is installed here and not run as a `services:` container ──────
+#
+# Floci was a service container, and AWS Emulator cannot be one. It serves HTTPS with
+# a certificate authority it generates at every start and writes inside itself, and a
+# GitLab service container shares no filesystem with the job: there is no way to hand
+# the job that ca.pem, and nothing in the job can verify the connection without it.
+# Disabling verification is not an option on the one job whose whole purpose is to
+# call an API.
+#
+# Installed in the job container, the certificate is simply a local file. The emulator
+# binds 127.0.0.1 there, so it is reachable from this job and from nothing else - not
+# from another job on the same runner, and not from the network - which is also what
+# makes `-a off` sound. See the README, "The emulator".
+
+include:
+  - local: /00-webapp/ci-templates/terraform/base.gitlab-ci.yml
+
+local_integration_test:
+  stage: tf_test
+  image: golang:$GO_VERSION
+  # Spelled out rather than extending .tf_plugin_cache: a job's `cache` replaces the
+  # parent's whole list on `extends`, so inheriting it here would silently drop the Go
+  # caches and leave the provider cache looking like it worked.
+  cache:
+    - key: tf-plugins-$TERRAFORM_VERSION
+      paths:
+        - .cache/terraform-plugins
+    - key:
+        files:
+          - test/go.sum
+      paths:
+        - .cache/go-mod
+        - .cache/go-build
+  variables:
+    EMULATOR_ENDPOINT: https://127.0.0.1:$AWS_EMULATOR_PORT
+
+    # The emulator writes this run's config, certificate and Java trust store under
+    # $HOME/.aws/emulator/<port>/, so it is started with a HOME of its own rather than
+    # the image's /root. Outside CI_PROJECT_DIR deliberately: nothing the emulator
+    # writes belongs in the working tree, where it would show up in a `git status` and
+    # in anything that walks the repository.
+    #
+    # Named without the AWS_EMULATOR_ prefix on purpose. That prefix is for settings a
+    # consumer is meant to change, and check-template-structure.py refuses one inside
+    # a job for that reason; a scratch path in the job container is not one of those.
+    EMULATOR_HOME: /tmp/aws-emulator
+
+    # The variable the AWS SDKs, the AWS CLI and the Terraform AWS provider all read,
+    # so the suite, the readiness probe and terraform agree on the one certificate
+    # that is acceptable, none of them configuring it. EMULATOR_HOME's value is
+    # spelled out again rather than referenced: both are job variables in this one
+    # block, and GitLab does not promise an order when it expands one into another.
+    # The ca_bundle in the emulator's own generated config names the same file and is
+    # not used: nothing sets AWS_CONFIG_FILE.
+    AWS_CA_BUNDLE: /tmp/aws-emulator/.aws/emulator/$AWS_EMULATOR_PORT/ca.pem
+
+    # Module and build caches, inside the build directory so GitLab can keep them. The
+    # first run still downloads the SDK; later runs on an unchanged go.sum do not.
+    TF_PLUGIN_CACHE_DIR: $CI_PROJECT_DIR/.cache/terraform-plugins
+    GOMODCACHE: $CI_PROJECT_DIR/.cache/go-mod
+    GOCACHE: $CI_PROJECT_DIR/.cache/go-build
+
+    # The emulator is started with signature checking off, so it accepts any keys.
+    # These are not secrets and must never be replaced with real ones: a job that can
+    # reach real AWS is a job that can create real infrastructure from an example.
+    # That is what remote-integration-tests would be for, in a repository that has an
+    # account to point at.
+    #
+    # Deliberately here rather than in base: being job-level is what makes them
+    # unreachable from a consumer's own `variables:`.
+    AWS_ACCESS_KEY_ID: test
+    AWS_SECRET_ACCESS_KEY: test
+
+    # us-east-1 because it is the emulator's own default and every service in it
+    # accepts that name. The emulator keeps nothing apart by region - one region per
+    # emulator, by design - so this is a credential scope and nothing more, and a
+    # suite that asserts on region-derived names passes its own region to terraform
+    # and to its SDK clients instead of reading this.
+    #
+    # It is not cosmetic: the emulator treats every opt-in region as one this account
+    # has not opted into, and two services then refuse a credential scope naming one -
+    # DynamoDB with UnrecognizedClientException, EC2 with AuthFailure. eu-south-1,
+    # eu-south-2, af-south-1, ap-east-1, me-south-1 and il-central-1 are all opt-in.
+    AWS_DEFAULT_REGION: us-east-1
+
+    # No AWS_EMULATOR_* default belongs in this block. They configure the emulator,
+    # they differ per consumer, and a job-level variable cannot be overridden from a
+    # consuming repository's `variables:`. They are defaults in base.gitlab-ci.yml,
+    # and check-template-structure.py enforces it.
+  before_script:
+    # The golang image is built on buildpack-deps:<suite>-scm, which carries git and
+    # curl but not unzip -- that is in the fuller non-scm variant. HashiCorp ships
+    # Terraform as a zip only, so without this the job dies at
+    # "unzip: command not found" before a single test runs.
+    - !reference [.with_make, before_script]
+    - command -v unzip >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq unzip)
+    - curl -fsSL -o /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+    - unzip -q /tmp/terraform.zip -d /usr/local/bin
+    - terraform version
+
+    # The emulator. LTS/latest and never a pinned version: security fixes and new
+    # service coverage ship only in the latest package, and a pin here would quietly
+    # decide how much AWS every consumer's suite can reach.
+    #
+    # dpkg --print-architecture rather than a literal amd64, so the job is the same on
+    # an arm64 runner. /opt/aws-emulator/bin is not on PATH after the install.
+    - arch=$(dpkg --print-architecture)
+    - curl -fsSL -o /tmp/aws-emulator.deb "${AWS_EMULATOR_PACKAGE_BASE_URL}/aws-emulator_${arch}.deb"
+    - apt-get install -y -qq /tmp/aws-emulator.deb
+    - export PATH=/opt/aws-emulator/bin:$PATH
+    - aws-emulator -v
+
+    # -b 127.0.0.1: reachable from this job container and from nothing else.
+    # -a off: no signature checking, which is what lets a suite use throwaway
+    #   credentials. Sound only because of the line above - the emulator warns about
+    #   it at start, and the warning is about a reachable emulator.
+    # -t off: no telemetry from a CI job.
+    # --idle-timeout: it exits on its own if the job dies before the after_script.
+    # nohup and &: the emulator runs for the length of the job, so it must not hold
+    #   the shell. Its log is a file the job can print.
+    - mkdir -p "$EMULATOR_HOME"
+    - >
+      HOME="$EMULATOR_HOME" nohup aws-emulator
+      -p "$AWS_EMULATOR_PORT" -b 127.0.0.1 -a off -t off --idle-timeout 3600
+      > /tmp/aws-emulator.log 2>&1 &
+
+    # Fetch and compile the suite before the emulator wait, so a dependency problem
+    # surfaces as a build failure rather than as a silent stretch inside go test, and
+    # so the emulator has those seconds to come up.
+    - make go-build
+
+    # The path is EMULATOR_WAIT_SCRIPT rather than a literal, so a repository that
+    # keeps its Terraform somewhere other than the root needs no forwarder at ./scripts.
+    # Folded, because a YAML scalar cannot start with a quote and carry a second one.
+    - >
+      "$EMULATOR_WAIT_SCRIPT" "$EMULATOR_ENDPOINT"
+  script:
+    - make go-test
+  after_script:
+    # The emulator's own log, which is where a 501 NotImplemented, a refused region or
+    # a failed start is explained. Printed on success too: it is a few lines, and the
+    # run that needs it is the one nobody thought to ask for it on.
+    - cat /tmp/aws-emulator.log || true

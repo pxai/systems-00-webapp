@@ -1,0 +1,62 @@
+# The two keys GitLab allows exactly one of per pipeline: `stages` and `workflow`.
+#
+# Both tree bases include this file, so a repository that includes the Terraform gates
+# and the service gates still declares each of them once.
+#
+# The `variables:` block below is the exception to "nothing else belongs here", and it
+# is a narrow one: the two jobs under common/jobs/ are about the repository rather than
+# about what is in it, so there is no tree base beneath this one for their defaults to
+# live in. A Terraform anchor and a service anchor still belong to their own tree,
+# because a Terraform job and a Python job share no tool, no image and no cache.
+#
+# A consumer that needs another stage redeclares the WHOLE `stages:` list in its own
+# .gitlab-ci.yml, where it overrides this. That is the one sharp edge of the layout,
+# and it is single-valued in GitLab rather than a choice made here.
+#
+# ── Why the stages are named for the subject and not the verb ────────────────────────
+#
+# `validate`, `test` and `build` describe what a job does. In a repository that holds
+# both a service and the infrastructure it runs on - which is the shape these templates
+# now have to serve - that interleaves two unrelated pipelines into one column, and a
+# red `test` says nothing about which of the two broke.
+#
+# Naming the stage for what is being gated instead gives two columns that can be read
+# independently. The verb stays in the job name: `tf_lint` holds `terraform_fmt`,
+# `tflint` and `checkov`; `service_lint` holds `ruff` and the Django checks.
+#
+# `repo_lint` is first and belongs to neither column: it holds the jobs that are about
+# the repository itself - a secret in the commits a branch adds, a commit message that
+# is not conventional - and a repository of any kind can include them.
+#
+# The order below draws the graph; it does not decide what waits for what. Every job
+# here carries `needs: []` with one deliberate exception - `diff_coverage` reads the
+# report `test` wrote - so they start with the pipeline rather than queueing behind the
+# Terraform gates, and a repository including only one tree leaves the other stages
+# empty: GitLab skips a stage with no jobs in it.
+
+stages:
+  - repo_lint
+  - tf_lint
+  - tf_test
+  - service_lint
+  - service_test
+  - service_coverage
+  - service_build
+  - service_scan
+
+# Defaults for the two jobs under common/jobs/. Here rather than in those jobs,
+# because GitLab resolves a job's own `variables:` above a consuming repository's
+# top-level `variables:` - a default declared on the job is one a consumer cannot
+# change without redeclaring the whole job body.
+variables:
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
+  # Carries npm, which is all lint_commit needs; the Alpine tag is the small one.
+  NODE_IMAGE: node:24.22.3-alpine3.24
+  # @commitlint/cli and @commitlint/config-conventional are released together and
+  # share a major, so one variable pins both.
+  COMMITLINT_VERSION: "21.2.4"
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

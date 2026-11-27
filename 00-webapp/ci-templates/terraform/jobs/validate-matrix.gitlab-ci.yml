@@ -1,0 +1,14 @@
+# terraform_validate over both ends of a `required_version` range instead of a single
+# version. Include this *after* static-checks.gitlab-ci.yml (or validate.gitlab-ci.yml)
+# and it overrides the job those define; includes are merged in order.
+#
+# Only a repository that declares a version range needs it. A repository of root
+# configurations pins one version and should leave the default alone.
+
+include:
+  - local: /00-webapp/ci-templates/terraform/jobs/validate.gitlab-ci.yml
+
+terraform_validate:
+  extends:
+    - .terraform_matrix
+    - .tf_plugin_cache

@@ -1,0 +1,104 @@
+# Shared machinery for the Terraform gates. Every job file includes this; include it
+# directly only if you are assembling jobs by hand.
+#
+# `stages` and `workflow` are NOT here. They are globally single-valued in GitLab, so
+# they live in /common/base.gitlab-ci.yml, which the Django base includes too - a
+# repository holding both trees declares each of them once. A consumer that needs
+# another stage redeclares the whole `stages:` list in its own .gitlab-ci.yml.
+#
+# Nothing here needs AWS credentials, and none should be granted: no job built on this
+# talks to real AWS or to a state backend.
+
+include:
+  - local: /00-webapp/ci-templates/common/base.gitlab-ci.yml
+
+# Defaults. A consumer overrides any of these in its own top-level `variables:`.
+variables:
+  TERRAFORM_VERSION: "1.16.5"
+  TFLINT_VERSION: "v0.63.1"
+  CHECKOV_VERSION: "3.2.510"
+  GO_VERSION: "1.27"
+
+  # AWS Emulator: AWS's own local emulator of its service APIs, installed into the
+  # integration job rather than run as a service container. The README section "The
+  # emulator" says why it cannot be a service container, and what that bought.
+  #
+  # Every AWS_EMULATOR_* default belongs in this block and not in the job that starts
+  # the emulator, for one mechanical reason: a job-level variable takes precedence over
+  # a consumer's own top-level `variables:`, so a setting placed inside
+  # local_integration_test can be changed only by redeclaring the job body - an
+  # extends-free copy of a block whose `cache` list is already a documented trap.
+  # Declared here, a consumer overrides one line.
+  #
+  # They reach every job, not only the integration one. That is harmless: nothing else
+  # starts an emulator, and these names mean nothing to terraform, tflint or checkov.
+
+  # LTS/latest and no version anywhere in the path. AWS ships security fixes and new
+  # service coverage only in the latest package, and a pin here would decide, for every
+  # consumer at once, how much of AWS their suites can reach. The job appends
+  # /aws-emulator_<dpkg architecture>.deb. Override it to point at a mirror.
+  AWS_EMULATOR_PACKAGE_BASE_URL: https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest
+
+  # The emulator's default port. It writes its own port into the config and the
+  # certificate paths it generates, so this is one number and not a pair.
+  AWS_EMULATOR_PORT: "9297"
+
+  # Where the consuming repository keeps its emulator readiness probe. The probe
+  # itself stays local - how a repository decides the emulator is ready is its own
+  # business - but where it sits in the tree is that repository's business too, and
+  # this is what stops a shared template dictating a scripts/ directory at the root.
+  # A service repository that keeps everything Terraform under infrastructure/ points
+  # this at ./infrastructure/mockinfra/wait-for-emulator.sh and has no scripts/ at all.
+  #
+  # Here rather than in the job, for the reason the AWS_EMULATOR_* block gives: a
+  # job-level variable is one a consuming repository cannot override.
+  EMULATOR_WAIT_SCRIPT: ./scripts/wait-for-emulator.sh
+
+# The terraform, tflint and checkov images are Alpine and ship no make. Install it
+# rather than duplicating the Makefile's commands here, so a gate cannot differ between
+# the pipeline and a local run.
+#
+# These installs are deliberately unpinned, which is the one place these templates break
+# their own rule. Pinning would mean pinning an Alpine and a Debian package version per
+# base image and re-pinning on every image bump, to control a tool that only dispatches
+# to the Makefile. Nothing it installs reaches a module or an artifact.
+.with_make:
+  before_script:
+    - command -v make >/dev/null 2>&1 || apk add --no-cache make 2>/dev/null || (apt-get update -qq && apt-get install -y -qq make)
+
+# Only the jobs that run terraform declare this. The tflint and checkov jobs walk the
+# whole working tree, so they keep a workspace with no .cache/ in it.
+#
+# The key carries the Terraform version so a matrix gets one cache per version - they
+# resolve providers independently.
+#
+# Deliberately absent: TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE. It makes the
+# cache usable without a committed .terraform.lock.hcl, and it is safe only in a
+# repository that never applies. A consumer that applies must commit its lock files and
+# must not set it; with a lock file committed the cache is fast anyway. See README.md.
+.tf_plugin_cache:
+  variables:
+    TF_PLUGIN_CACHE_DIR: $CI_PROJECT_DIR/.cache/terraform-plugins
+  cache:
+    - key: tf-plugins-$TERRAFORM_VERSION
+      paths:
+        - .cache/terraform-plugins
+
+.terraform:
+  extends: .with_make
+  image:
+    name: hashicorp/terraform:$TERRAFORM_VERSION
+    # The image's entrypoint is terraform itself; clear it so `script` can run a shell.
+    entrypoint: [""]
+
+# Used by jobs/validate-matrix.gitlab-ci.yml. Only a repository whose configuration
+# declares a `required_version` range needs both ends of it to parse.
+#
+# A floor old enough to be past end of security fixes is acceptable in these jobs and
+# only in these jobs: they parse configuration, never contact AWS, and never touch
+# state. Do not reuse this anchor for anything that applies.
+.terraform_matrix:
+  extends: .terraform
+  parallel:
+    matrix:
+      - TERRAFORM_VERSION: ["1.9.8", "1.16.5"]

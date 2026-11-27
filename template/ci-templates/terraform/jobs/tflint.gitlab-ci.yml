@@ -1,0 +1,11 @@
+include:
+  - local: /template/ci-templates/terraform/base.gitlab-ci.yml
+
+tflint:
+  extends: .with_make
+  stage: tf_lint
+  image:
+    name: ghcr.io/terraform-linters/tflint:$TFLINT_VERSION
+    entrypoint: [""]
+  script:
+    - make lint

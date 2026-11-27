@@ -1,0 +1,23 @@
+# `terraform test` with mock_provider: no emulator, no network, no credentials. These
+# assert what the configuration resolves to - derived names, defaults, variable
+# validations, preconditions, and the policy documents built with jsonencode.
+#
+# Single Terraform version, deliberately, even where terraform_validate runs a matrix.
+# The matrix proves both ends of a `required_version` range can parse the
+# configuration; test files are repository tooling rather than part of that contract,
+# and mock_provider's behaviour has moved between releases. Pinning one version keeps a
+# test failure a statement about the configuration rather than about Terraform.
+#
+# A repository with no test files runs this as a no-op. `make dirs` is the way to see
+# what the discovery actually resolved to.
+
+include:
+  - local: /template/ci-templates/terraform/base.gitlab-ci.yml
+
+tf_unit_test:
+  extends:
+    - .terraform
+    - .tf_plugin_cache
+  stage: tf_test
+  script:
+    - make test

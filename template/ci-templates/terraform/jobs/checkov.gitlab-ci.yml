@@ -1,0 +1,13 @@
+include:
+  - local: /template/ci-templates/terraform/base.gitlab-ci.yml
+
+checkov:
+  extends: .with_make
+  stage: tf_lint
+  image:
+    name: bridgecrew/checkov:$CHECKOV_VERSION
+    entrypoint: [""]
+  script:
+    # Accepted findings are annotated in the Terraform with `checkov:skip=` and a
+    # reason. Add a skip with its justification rather than relaxing this job.
+    - make scan

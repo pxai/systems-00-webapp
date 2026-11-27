@@ -1,0 +1,4 @@
+# `terraform test` with mock_provider. No emulator, no network, no credentials.
+
+include:
+  - local: /00-webapp/ci-templates/terraform/jobs/unit-test.gitlab-ci.yml
