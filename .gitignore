@@ -5,3 +5,10 @@
 
 # The provider cache the gates share, written inside the workspace so CI can keep it.
 .cache/
+
+# Terratest applies its fixtures with local state. The emulator's own state dies with
+# the container, so these describe nothing once a run is over. The fixture's
+# .terraform.lock.hcl is NOT ignored: the fixture is applied, so it commits one, and
+# that is what keeps the CI provider cache usable.
+**/test/fixtures/**/terraform.tfstate
+**/test/fixtures/**/terraform.tfstate.backup

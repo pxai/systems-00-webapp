@@ -20,8 +20,10 @@ terraform/
 ├── unit-tests.gitlab-ci.yml     terraform test
 └── local-integration-tests.gitlab-ci.yml
                                  examples applied against AWS Emulator
-scripts/wait-for-emulator.sh     emulator readiness probe
 ```
+
+The readiness probe it executes is not here: it is `../emulator/wait-for-emulator.sh`,
+next to the Dockerfile and compose file that start what it waits for.
 
 ## Include
 
@@ -34,12 +36,13 @@ include:
   - local: /00-webapp/ci-templates/terraform/local-integration-tests.gitlab-ci.yml
 
 variables:
-  EMULATOR_WAIT_SCRIPT: ./00-webapp/ci-templates/scripts/wait-for-emulator.sh
+  EMULATOR_WAIT_SCRIPT: ./00-webapp/emulator/wait-for-emulator.sh
 ```
 
 `EMULATOR_WAIT_SCRIPT` is not optional here — the template default is
-`./scripts/wait-for-emulator.sh` at the repository root, and the probe lives in this
-tree instead.
+`./scripts/wait-for-emulator.sh` at the repository root, and the probe lives in
+`../emulator/` instead -- with the Dockerfile and compose file that start the thing it
+waits for, rather than inside this vendored tree where it never belonged.
 
 Include `terraform/jobs/validate-matrix.gitlab-ci.yml` *after* `static-checks` to run
 `terraform_validate` over both ends of a `required_version` range. Before it, the

@@ -1,0 +1,63 @@
+name: webapp-emulator
+
+services:
+  aws-emulator:
+    build:
+      context: .
+    image: webapp-aws-emulator
+    container_name: webapp-aws-emulator
+
+    # Loopback only. The emulator is started below with signature checking off, which
+    # is sound only because nothing off this machine can reach it -- never publish this
+    # as 9297:9297.
+    ports:
+      - "127.0.0.1:${AWS_EMULATOR_PORT:-9297}:${AWS_EMULATOR_PORT:-9297}"
+
+    # The emulator writes this run's config and CA here. The host needs ca.pem to
+    # verify the TLS connection, so the directory is a bind mount rather than a volume.
+    # Create it before `up`, or Docker creates it owned by root and nothing can read it
+    # -- `make emulator-up` does that.
+    volumes:
+      - "${EMULATOR_STATE_DIR:-${HOME}/.aws/emulator/9297}:/home/emulator/.aws/emulator/${AWS_EMULATOR_PORT:-9297}"
+
+    # Who the emulator runs as, which decides who owns ca.pem on the host side of the
+    # bind mount. It writes mode 0600, so this is not cosmetic: a host user with a
+    # different uid cannot read the CA at all, and every client then fails to verify
+    # the connection.
+    #
+    # 1000 is the image's own user and is right on macOS, where Docker Desktop
+    # translates ownership. On a Linux host -- a CI runner, say, where the user is
+    # typically 1001 -- it has to be that user instead. The Makefile works this out
+    # from `uname`; set EMULATOR_USER yourself if you drive compose directly.
+    user: "${EMULATOR_USER:-1000:1000}"
+
+    environment:
+      # Off by default in anything automated. The emulator reports usage otherwise.
+      EMULATOR_TELEMETRY: "off"
+
+    # -a off: no signature checking, so the suite can use throwaway keys that survive a
+    #   restart. Only defensible because of the loopback publish above.
+    # --idle-timeout: a container nobody stopped exits on its own.
+    command:
+      - "-p"
+      - "${AWS_EMULATOR_PORT:-9297}"
+      - "-a"
+      - "off"
+      - "--idle-timeout"
+      - "3600"
+
+    # Minimal rights. The bind mount is the only path it needs to write.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+    # Readiness is proven by the probe in this directory, not by this healthcheck --
+    # the probe is what CI and the Makefile wait on, and it is the one definition.
+    # This only makes `docker compose ps` honest.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf --cacert /home/emulator/.aws/emulator/${AWS_EMULATOR_PORT:-9297}/ca.pem https://127.0.0.1:${AWS_EMULATOR_PORT:-9297}/__admin/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s

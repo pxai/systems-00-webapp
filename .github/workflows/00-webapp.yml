@@ -149,6 +149,78 @@ jobs:
       # dirs` is how to see whether that is what happened.
       - run: make test
 
+  local_integration_test:
+    name: local_integration_test
+    runs-on: ubuntu-latest
+    # The apply is the slow part -- the bucket's lifecycle configuration alone takes
+    # the better part of a minute against the emulator -- and a hung emulator would
+    # otherwise sit here for the full six hours a job is allowed.
+    timeout-minutes: 20
+    env:
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.cache/terraform-plugins
+      # Inside the workspace so actions/cache can keep them.
+      GOMODCACHE: ${{ github.workspace }}/.cache/go-mod
+      GOCACHE: ${{ github.workspace }}/.cache/go-build
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          # The suite's own go.mod is the single statement of which Go it needs.
+          go-version-file: 00-webapp/test/go.mod
+          # setup-go's built-in cache writes to its own GOMODCACHE, not the one set
+          # above; the explicit cache below is the one that works here.
+          cache: false
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .cache/go-mod
+            .cache/go-build
+          key: go-${{ hashFiles('00-webapp/test/go.sum') }}
+          restore-keys: go-
+
+      # Keyed on the fixture's committed lock file: the fixture is applied, so it
+      # commits one, and with it present the cache is used without needing
+      # TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE.
+      - uses: actions/cache@v4
+        with:
+          path: .cache/terraform-plugins
+          key: tf-plugins-fixture-${{ hashFiles('00-webapp/test/fixtures/**/.terraform.lock.hcl') }}
+      - run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+      # --pull --no-cache every run, which `make emulator-build` does. The image is
+      # built from LTS/latest with no version anywhere in the URL, so a cached layer is
+      # precisely how a pipeline ends up testing against a months-old emulator while
+      # reporting success. It costs about a minute.
+      - name: Build the emulator image
+        run: make emulator-build
+
+      # Starts it and blocks on the readiness probe. The Makefile runs the container as
+      # the runner's own uid here: the emulator writes its CA as mode 0600, and a
+      # mismatched uid surfaces as a TLS failure in every client rather than as
+      # something anyone would recognise as a permission problem.
+      - name: Start the emulator
+        run: make emulator-up
+
+      - run: make go-build
+      - run: make go-test
+
+      # Printed on success too. This is where a 501 NotImplemented, a refused region or
+      # a failed start is explained, and the run that needs it is the one nobody
+      # thought to ask for it on.
+      - name: Emulator log
+        if: always()
+        run: make emulator-logs
+      - name: Stop the emulator
+        if: always()
+        run: make emulator-down
+
   secrets:
     name: secrets
     runs-on: ubuntu-latest

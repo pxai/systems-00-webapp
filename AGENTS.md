@@ -32,6 +32,8 @@ frontend, ECR, ECS, ElastiCache, and RDS MySQL with a replica.
 ├── terraform-modules/     reusable components (empty)
 ├── aws-environments/      root configurations per environment (empty)
 ├── ci-templates/          GitLab CI templates for the Terraform gates
+├── emulator/              AWS Emulator in a container, plus the readiness probe
+├── test/                  Terratest: Terraform applied against that emulator
 ├── Makefile               the gates themselves: one target per job body
 └── .tflint.hcl            tflint config; `make lint` passes it absolutely
 ```
@@ -67,7 +69,9 @@ Two pipelines run them:
 
 - `ci-templates/` — the vendored GitLab templates, described below.
 - `/.github/workflows/00-webapp.yml` — GitHub Actions, same job names, same pins,
-  path-filtered to `00-webapp/**`. It sits at the repository root because GitHub reads
+  path-filtered to `00-webapp/**`. It is the pipeline that actually runs
+  `local_integration_test`; the GitLab tree describes the same job but nothing in this
+  repository runs GitLab CI. It sits at the repository root because GitHub reads
   workflows from `.github/workflows/` and nowhere else; it is the one piece of a
   scenario that cannot live in the scenario's directory, and a second scenario gets its
   own file rather than more jobs in this one.
@@ -96,20 +100,39 @@ returns plain files for `$(wildcard modules/*/)`.
 `ci-templates/README.md` has the include snippet and the full list of what is still
 missing.
 
-### The emulator
+### The emulator and the integration suite
 
-`local_integration_test` installs AWS Emulator in the job container and applies
-examples against it. Known limits that shape what a test can assert:
+`emulator/` runs AWS Emulator in a container — the only way to run it on macOS, and the
+same way in CI, so the local gate and the pipeline gate are one thing. `test/` is a
+Terratest suite that applies Terraform against it and reads the result back through the
+S3 API. `make integration-test` is the whole loop.
 
-- state is in memory and gone when the process exits;
+**Provider 6 cannot apply `aws_s3_bucket` against the emulator.** It reads bucket tags
+through S3 Control `ListTagsForResource`; the SDK prefixes the account id onto the
+endpoint host (`000000000000.127.0.0.1`), which does not resolve, is not in the
+emulator's certificate, and which the emulator 404s regardless. It is unconditional —
+removing `default_tags` and overriding `endpoints { s3control }` both change nothing.
+Provider 5.100 applies the same configuration cleanly.
+
+So `aws-infrastructure/` stays on `~> 6.0` and is **not** emulator-testable, and the
+suite applies `test/fixtures/state-bucket/` — the same shape on 5.x, without
+`prevent_destroy`. Nothing checks the two stay in step: change one, change the other.
+When `terraform-modules/examples/` exists, the suite should point there instead, which
+is where this tier belongs.
+
+Other limits that shape what a test can assert:
+
+- state is in memory and gone when the container stops;
 - one region and one account per emulator, and every **opt-in** region is refused —
-  which is why the job runs `us-east-1` while `aws-infrastructure` targets `eu-west-1`;
-- resource policies are not evaluated, so the state bucket's TLS-only policy cannot be
-  proven there;
+  which is why the suite runs `us-east-1` while `aws-infrastructure` targets
+  `eu-west-1`;
+- resource policies are not evaluated and `-a off` denies nothing, so the state
+  bucket's TLS-only policy can be proven stored, never enforced;
 - an unimplemented service answers `NotImplemented` (501). That is a coverage gap in
   the build, not a misconfiguration.
 
-Never pin an emulator version, and never give any job real AWS credentials.
+Never pin an emulator version — the image builds from `LTS/latest` and CI rebuilds with
+`--no-cache` — and never give any job real AWS credentials.
 
 ## Conventions
 
